@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Stateless Password Generator</title>
+  <title>Stateless Password Generator (PBKDF2)</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
     :root {
@@ -230,8 +230,8 @@
         Master password + site + username → same strong password every time. Nothing is saved or uploaded.
       </p>
       <div class="badge-row">
+        <div class="badge">PBKDF2 · 800k iterations</div>
         <div class="badge">No storage · no accounts</div>
-        <div class="badge">Works offline after first load</div>
       </div>
     </header>
 
@@ -272,7 +272,7 @@
           <span>Digits (0–9)</span>
         </label>
         <label class="inline-checkbox">
-          <input id="optSymbols" type="checkbox" />
+          <input id="optSymbols" type="checkbox" checked />
           <span>Symbols (!@#…)</span>
         </label>
       </div>
@@ -296,12 +296,12 @@
       </button>
     </div>
     <div class="muted">
-      Keep your master password strong and never reuse it elsewhere. This page never stores anything.
+      Keep your master password high-entropy and unique. This page never stores anything; PBKDF2 just makes guessing it much more expensive.
     </div>
 
     <div class="footer">
-      <span>Deterministic formula: <code>SHA-256(master + "|" + site + "|" + username + "|v1")</code> → mapped to the chosen character set.</span>
-      <span>Tip: if a site forces periodic password changes, bump the internal “version” manually (e.g. add <code>|v2</code> to site name).</span>
+      <span>Derivation: <code>key = PBKDF2(master, salt=site|user|v1, iter=800000, hash=SHA-256)</code> → mapped to the chosen character set.</span>
+      <span>To rotate all passwords, bump the internal “version” (e.g. change <code>|v1</code> to <code>|v2</code> in the code).</span>
     </div>
   </div>
 
@@ -336,14 +336,33 @@
 
     async function derivePassword(master, site, user, length, charset) {
       const enc = new TextEncoder();
-      const input = `${master}|${site}|${user}|v1`; // bump vN if you ever want a new series
-      const data = enc.encode(input);
+      const saltStr = `${site}|${user}|v1`;   // bump vN here if you ever want a new generation
+      const masterBytes = enc.encode(master);
+      const saltBytes   = enc.encode(saltStr);
 
-      // SHA-256 hash using Web Crypto
-      const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-      const bytes = new Uint8Array(hashBuffer);
+      // Import master as key material
+      const keyMaterial = await crypto.subtle.importKey(
+        "raw",
+        masterBytes,
+        { name: "PBKDF2" },
+        false,
+        ["deriveBits"]
+      );
 
-      // Expand deterministically if length > hash size
+      // PBKDF2 params
+      const iterations = 800000; // crank this up/down based on UX vs security
+      const algo = {
+        name: "PBKDF2",
+        hash: "SHA-256",
+        salt: saltBytes,
+        iterations
+      };
+
+      // We need enough bytes to map to length characters
+      const bytesNeeded = Math.max(32, length);
+      const bits = await crypto.subtle.deriveBits(algo, keyMaterial, bytesNeeded * 8);
+      const bytes = new Uint8Array(bits);
+
       let out = "";
       const n = charset.length;
       for (let i = 0; i < length; i++) {
@@ -389,7 +408,7 @@
         return;
       }
       generateBtn.disabled = true;
-      statusEl.textContent = "Deriving password locally…";
+      statusEl.textContent = "Deriving password locally with PBKDF2 (800k iterations)…";
       statusEl.className = "status";
 
       try {
@@ -402,7 +421,7 @@
         );
         passwordOutput.textContent = pwd;
         outputBox.style.display = "flex";
-        statusEl.textContent = "Password generated. Use copy button to paste into the site.";
+        statusEl.textContent = "Password generated.";
         statusEl.className = "status ok";
       } catch (err) {
         console.error(err);
@@ -416,7 +435,6 @@
 
     generateBtn.addEventListener("click", onGenerate);
 
-    // Enter key handling: pressing Enter in text fields triggers generation
     [masterInput, siteInput, userInput].forEach(el => {
       el.addEventListener("keydown", e => {
         if (e.key === "Enter") {
